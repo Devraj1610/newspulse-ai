@@ -333,8 +333,12 @@ def _fetch_hn_48h(now: float, cutoff: float) -> tuple[list[dict], list[str]]:
 
 # ── Trend Snapshot Persistence & Growth Tracking (SQLite news.db) ────────────
 
+def _has_db_backing() -> bool:
+    return db_adapter.is_turso_enabled() or Path(os.environ.get("DB_PATH", str(DB_PATH))).exists()
+
+
 def _persist_and_load_window_trends(fresh_trends: list[dict], now: float, cutoff: float) -> list[dict]:
-    """Upsert newly discovered trends into news.db preserving previous snapshots
+    """Upsert newly discovered trends into news.db / Turso preserving previous snapshots
     for growth computation, prune >48h entries, and return the active 48h pool."""
     conn = _connect_db()
     now_i = int(now)
@@ -346,31 +350,57 @@ def _persist_and_load_window_trends(fresh_trends: list[dict], now: float, cutoff
             (cutoff_i, cutoff_i),
         )
 
+        # Load existing window rows in ONE query instead of 1 SELECT per trend (huge speedup on Turso)
+        existing_map: dict[str, dict] = {}
+        for er in conn.execute(
+            "SELECT trend_key, traffic, hn_points, mentions, first_seen_at, sources_json "
+            "FROM discovered_trends WHERE pub_ts >= ? OR last_seen_at >= ?",
+            (cutoff_i, cutoff_i),
+        ).fetchall():
+            existing_map[er["trend_key"]] = dict(er)
+
+        upsert_rows = []
         for tr in fresh_trends:
             key_raw = f"{tr['origin']}::{tr['topic'].lower().strip()}"
             trend_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:32]
-            existing = conn.execute(
-                "SELECT traffic, hn_points, mentions, first_seen_at, sources_json FROM discovered_trends WHERE trend_key = ?",
-                (trend_key,),
-            ).fetchone()
+            existing = existing_map.get(trend_key)
 
             merged_sources = set(tr.get("sources") or [])
             if existing:
                 try:
-                    merged_sources.update(json.loads(existing["sources_json"] or "[]"))
+                    merged_sources.update(json.loads(existing.get("sources_json") or "[]"))
                 except Exception:
                     pass
-                prev_traffic = int(existing["traffic"] or 0)
-                prev_hn_points = int(existing["hn_points"] or 0)
-                prev_mentions = int(existing["mentions"] or 1)
-                first_seen = int(existing["first_seen_at"] or now_i)
+                prev_traffic = int(existing.get("traffic") or 0)
+                prev_hn_points = int(existing.get("hn_points") or 0)
+                prev_mentions = int(existing.get("mentions") or 1)
+                first_seen = int(existing.get("first_seen_at") or now_i)
             else:
                 prev_traffic = int(tr.get("traffic") or 0)
                 prev_hn_points = int(tr.get("hn_points") or 0)
                 prev_mentions = int(tr.get("mentions") or 1)
                 first_seen = now_i
 
-            conn.execute(
+            upsert_rows.append((
+                trend_key,
+                tr["topic"],
+                tr["origin"],
+                int(tr.get("traffic") or 0),
+                prev_traffic,
+                int(tr.get("hn_points") or 0),
+                prev_hn_points,
+                int(tr.get("hn_comments") or 0),
+                int(tr.get("mentions") or 1),
+                prev_mentions,
+                json.dumps(sorted(merged_sources)),
+                tr.get("context") or tr["topic"],
+                int(tr.get("pub_ts") or now_i),
+                first_seen,
+                now_i,
+            ))
+
+        if upsert_rows:
+            conn.executemany(
                 """
                 INSERT INTO discovered_trends (
                     trend_key, topic, origin, traffic, prev_traffic,
@@ -390,23 +420,7 @@ def _persist_and_load_window_trends(fresh_trends: list[dict], now: float, cutoff
                     pub_ts         = MAX(discovered_trends.pub_ts, excluded.pub_ts),
                     last_seen_at   = excluded.last_seen_at
                 """,
-                (
-                    trend_key,
-                    tr["topic"],
-                    tr["origin"],
-                    int(tr.get("traffic") or 0),
-                    prev_traffic,
-                    int(tr.get("hn_points") or 0),
-                    prev_hn_points,
-                    int(tr.get("hn_comments") or 0),
-                    int(tr.get("mentions") or 1),
-                    prev_mentions,
-                    json.dumps(sorted(merged_sources)),
-                    tr.get("context") or tr["topic"],
-                    int(tr.get("pub_ts") or now_i),
-                    first_seen,
-                    now_i,
-                ),
+                upsert_rows,
             )
 
         conn.commit()
@@ -452,7 +466,7 @@ def _persist_and_load_window_trends(fresh_trends: list[dict], now: float, cutoff
 # ── Semantic Matching, Ranking & Event Deduplication ─────────────────────────
 
 def _load_db_articles(limit: int = 100) -> list[dict]:
-    if not DB_PATH.exists():
+    if not _has_db_backing():
         return []
     conn = _connect_db()
     try:
@@ -698,7 +712,7 @@ def rank_trending_stories(db_articles: list[dict], window_trends: list[dict], no
 # ── Cache & Background Scheduler ─────────────────────────────────────────────
 
 def _load_db_cache() -> dict | None:
-    if not DB_PATH.exists():
+    if not _has_db_backing():
         return None
     conn = _connect_db()
     try:
@@ -805,9 +819,9 @@ def refresh_top_stories(force: bool = False) -> dict:
 
 
 def _filter_to_verified_db_stories(payload: dict) -> dict:
-    """Guarantee cached stories still exist in the live `headlines` table of news.db."""
+    """Guarantee cached stories still exist in the live `headlines` table of news.db / Turso."""
     stories = payload.get("stories")
-    if not stories or not DB_PATH.exists():
+    if not stories or not _has_db_backing():
         return payload
     conn = _connect_db()
     try:

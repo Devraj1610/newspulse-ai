@@ -216,33 +216,80 @@ def get_current_crypto() -> list:
 _chart_cache: dict[str, tuple[float, list]] = {}
 _chart_lock = threading.Lock()
 
+_BINANCE_SYMBOLS = {
+    "bitcoin": "BTCUSDT",
+    "ethereum": "ETHUSDT",
+    "binancecoin": "BNBUSDT",
+    "solana": "SOLUSDT",
+    "ripple": "XRPUSDT",
+    "tron": "TRXUSDT",
+    "dogecoin": "DOGEUSDT",
+    "cardano": "ADAUSDT",
+    "chainlink": "LINKUSDT",
+    "avalanche-2": "AVAXUSDT",
+    "polkadot": "DOTUSDT",
+    "litecoin": "LTCUSDT",
+}
+
+
+def _fetch_binance_klines(coin_id: str, minutes: int) -> list:
+    sym = _BINANCE_SYMBOLS.get(coin_id)
+    if not sym:
+        return []
+    if minutes <= 60:
+        interval, limit = "5m", 13
+    elif minutes <= 1440:
+        interval, limit = "1h", 25
+    else:
+        interval, limit = "1d", 31
+    try:
+        r = requests.get(
+            f"https://api.binance.com/api/v3/klines?symbol={sym}&interval={interval}&limit={limit}",
+            timeout=6,
+            headers={"Accept": "application/json"},
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        if not isinstance(data, list) or len(data) < 2:
+            return []
+        return [{"ts": int(k[0] / 1000), "price": round(float(k[4]), 4)} for k in data]
+    except Exception:
+        return []
+
+
 def get_crypto_history(coin_id: str, minutes: int = 60) -> list:
     """Return {ts, price} rows for `coin_id` over the last `minutes` minutes.
     Supports 1h (60), 1d (1440), and 1m (43200)."""
     now = int(time.time())
     cutoff = now - minutes * 60
 
-    # 1. Check local SQLite store
+    # 1. Check local SQLite / Turso store
     with _lock:
         rows = _db.execute(
             "SELECT ts, price FROM crypto_prices "
             "WHERE coin_id = ? AND ts >= ? ORDER BY ts ASC",
             (coin_id, cutoff),
         ).fetchall()
-    
-    # If SQLite has good spread (at least 15 points covering >70% of the range), use it
+
+    # If DB has good spread (at least 15 points covering >70% of the range), use it
     if len(rows) >= 15 and (rows[-1][0] - rows[0][0]) >= (minutes * 60 * 0.7):
         return [{"ts": r[0], "price": r[1]} for r in rows]
 
     days = "1" if minutes <= 1440 else "30"
     cache_key = f"{coin_id}_{days}"
 
-    # 2. Check in-memory market_chart cache
+    # 2. Check in-memory market_chart cache (CoinGecko or Binance)
     with _chart_lock:
         if cache_key in _chart_cache:
             exp, cached_data = _chart_cache[cache_key]
             if time.time() < exp:
                 return [p for p in cached_data if p["ts"] >= cutoff]
+        bn_key = f"{coin_id}_{minutes}_bn"
+        if bn_key in _chart_cache:
+            exp, cached_data = _chart_cache[bn_key]
+            if time.time() < exp:
+                return cached_data
 
     # 3. Attempt CoinGecko market_chart fetch
     try:
@@ -258,11 +305,18 @@ def get_crypto_history(coin_id: str, minutes: int = 60) -> list:
     except Exception as e:
         print(f"[crypto] market_chart fetch error for {coin_id}:", e)
 
-    # 4. Fallback: If we have some SQLite rows, return them
-    if rows:
+    # 3b. Free Binance public klines fallback when CoinGecko rate-limits (429) cloud IPs
+    binance_pts = _fetch_binance_klines(coin_id, minutes)
+    if len(binance_pts) >= 2:
+        with _chart_lock:
+            _chart_cache[f"{coin_id}_{minutes}_bn"] = (time.time() + 300, binance_pts)
+        return binance_pts
+
+    # 4. Fallback: Only use DB rows directly when we have at least 2 points to draw a line
+    if len(rows) >= 2:
         return [{"ts": r[0], "price": r[1]} for r in rows]
 
-    # 5. Smart Fallback using latest coin sparkline & 24h/7d metrics
+    # 5. Smart Fallback using latest coin sparkline & 1h/24h/7d change metrics
     coin_obj = None
     with _cache_lock:
         for c in _latest_coins:
@@ -273,6 +327,23 @@ def get_crypto_history(coin_id: str, minutes: int = 60) -> list:
     if coin_obj:
         cur_price = float(coin_obj.get("current_price", 0) or 0)
         spark = (coin_obj.get("sparkline_in_7d") or {}).get("price", [])
+        if cur_price > 0 and not spark:
+            ch1 = float(coin_obj.get("price_change_percentage_1h_in_currency", 0) or 0) / 100.0
+            ch24 = float(coin_obj.get("price_change_percentage_24h_in_currency", 0) or 0) / 100.0
+            ch7 = float(coin_obj.get("price_change_percentage_7d_in_currency", 0) or 0) / 100.0
+            if minutes <= 60:
+                base = cur_price / (1 + ch1) if (1 + ch1) > 0.1 else cur_price
+                steps, step_sec = 12, 300
+            elif minutes <= 1440:
+                base = cur_price / (1 + ch24) if (1 + ch24) > 0.1 else cur_price
+                steps, step_sec = 24, 3600
+            else:
+                base = cur_price / (1 + ch7) if (1 + ch7) > 0.1 else cur_price
+                steps, step_sec = 30, 86400
+            return [
+                {"ts": now - (steps - 1 - i) * step_sec, "price": round(base + (cur_price - base) * (i / max(1, steps - 1)), 4)}
+                for i in range(steps)
+            ]
         if spark and cur_price > 0:
             points = []
             if minutes <= 60:
