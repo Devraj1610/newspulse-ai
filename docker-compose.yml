@@ -1,0 +1,22 @@
+services:
+  newspulse:
+    build: .
+    container_name: newspulse
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+      NEWS_BACKEND_PORT: "8000"
+      NEWS_BACKEND_HOST: "127.0.0.1"
+      DB_PATH: /data/news.db
+      BOT_EVENTS_PATH: /data/bot_events.json
+      AVATAR_DIR: /data/uploads/avatars
+      TRUST_PROXY: "true"
+    volumes:
+      - newspulse_data:/data
+
+volumes:
+  newspulse_data:

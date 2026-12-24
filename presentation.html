@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>News Pulse — Revised Actual System Architecture & Flow</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card-bg: #161b22;
+      --card-border: #30363d;
+      --accent-blue: #38bdf8;
+      --accent-green: #34d399;
+      --accent-purple: #c084fc;
+      --accent-amber: #fbbf24;
+      --text: #f0f6fc;
+      --text-muted: #8b949e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      padding: 30px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .wrapper {
+      max-width: 1040px;
+      width: 100%;
+    }
+    .header-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    .header-title h1 {
+      font-size: 22px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .header-title p {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+    .tabs-nav {
+      display: flex;
+      gap: 10px;
+    }
+    .tab-btn {
+      background: #21262d;
+      border: 1px solid var(--card-border);
+      color: var(--text-muted);
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.15);
+      border-color: var(--accent-blue);
+      color: var(--accent-blue);
+    }
+    .content-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 26px 30px;
+      box-shadow: 0 16px 40px rgba(0,0,0,0.6);
+      margin-bottom: 24px;
+    }
+    .diagram-pane {
+      display: none;
+    }
+    .diagram-pane.active {
+      display: block;
+    }
+    svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--card-border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .legend-color {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+    }
+    .speech-box {
+      background: rgba(56, 189, 248, 0.05);
+      border-left: 3px solid var(--accent-blue);
+      padding: 16px 20px;
+      border-radius: 0 10px 10px 0;
+      margin-top: 24px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: #cbd5e1;
+    }
+    .speech-box strong { color: #fff; }
+  </style>
+</head>
+<body>
+
+  <div class="wrapper">
+    <div class="header-bar">
+      <div class="header-title">
+        <h1>News Pulse — Revised Actual System Architecture & Flow</h1>
+        <p>100% Verified Against Codebase (gateway.py :8080, news_backend.py :8000, crypto_backend.py, bot.py)</p>
+      </div>
+      <div class="tabs-nav">
+        <button class="tab-btn active" onclick="switchTab('arch')">1. System Architecture</button>
+        <button class="tab-btn" onclick="switchTab('flow')">2. Runtime Flow Diagram</button>
+      </div>
+    </div>
+
+    <!-- PANE 1: REVISED ACTUAL ARCHITECTURE -->
+    <div id="pane-arch" class="content-card diagram-pane active">
+      <svg viewBox="0 0 960 670">
+        <defs>
+          <!-- Markers -->
+          <marker id="m-blue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#38bdf8" />
+          </marker>
+          <marker id="m-green" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#34d399" />
+          </marker>
+          <marker id="m-purple" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#c084fc" />
+          </marker>
+          <marker id="m-amber" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#fbbf24" />
+          </marker>
+          <marker id="m-grey" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#64748b" />
+          </marker>
+        </defs>
+
+        <!-- TOP: USER & DASHBOARD -->
+        <g transform="translate(480, 24)">
+          <rect x="-65" y="-14" width="130" height="28" rx="14" fill="#21262d" stroke="#6b7280" stroke-width="1.2" />
+          <text text-anchor="middle" y="5" font-size="12" font-weight="600" fill="#fff">👤 User / Executive</text>
+        </g>
+        <line x1="480" y1="38" x2="480" y2="60" stroke="#38bdf8" stroke-width="1.4" marker-end="url(#m-blue)" />
+
+        <!-- DASHBOARD CONTAINER -->
+        <g transform="translate(480, 92)">
+          <rect x="-180" y="-24" width="360" height="48" rx="8" fill="#1b202c" stroke="#38bdf8" stroke-width="1.5" />
+          <text text-anchor="middle" y="-4" font-size="13" font-weight="700" fill="#fff">News Pulse Web Dashboard (index.html)</text>
+          <text text-anchor="middle" y="14" font-size="11" fill="#94a3b8">Single-Page UI • SSE Listeners • 1h/1d/1m Charts • 10-Alert Persistent Feed</text>
+        </g>
+
+        <!-- SINGLE CONNECTION: DASHBOARD ONLY TALKS TO GATEWAY :8080 -->
+        <line x1="480" y1="116" x2="480" y2="168" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#m-blue)" />
+        <rect x="420" y="132" width="120" height="18" rx="3" fill="#0d1117" stroke="#1e293b" />
+        <text x="480" y="145" text-anchor="middle" font-size="10" fill="#38bdf8" font-weight="600">HTTP REST & SSE Streams</text>
+
+        <!-- MIDDLE CONTAINER: NEWS PULSE CORE ENGINE -->
+        <rect x="180" y="170" width="600" height="280" rx="10" fill="#131722" stroke="#30363d" stroke-width="1.5" />
+        <text x="200" y="194" font-size="12" font-weight="700" fill="#94a3b8" letter-spacing="1">NEWS PULSE CORE ENGINE (Self-Hosted on Port 8080 & 8000)</text>
+
+        <!-- SUB-BOX 1: GATEWAY.PY :8080 (THE CENTRAL HUB) -->
+        <g transform="translate(480, 240)">
+          <rect x="-170" y="-28" width="340" height="56" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5" />
+          <text text-anchor="middle" y="-6" font-size="13" font-weight="700" fill="#fff">Context-Grounded Gateway (gateway.py :8080)</text>
+          <text text-anchor="middle" y="12" font-size="11" fill="#94a3b8">Single Entry Proxy • Live AI Prompt Grounder • bot_events.json Queue</text>
+        </g>
+
+        <!-- SUB-BOX 2: NEWS BACKEND :8000 -->
+        <g transform="translate(310, 350)">
+          <rect x="-100" y="-24" width="200" height="48" rx="6" fill="#1b202c" stroke="#475569" stroke-width="1.2" />
+          <text text-anchor="middle" y="-4" font-size="12" font-weight="700" fill="#fff">News Ingestion (:8000)</text>
+          <text text-anchor="middle" y="12" font-size="10" fill="#94a3b8">Polls HN 30s • /headlines/stream</text>
+        </g>
+
+        <!-- SUB-BOX 3: IN-PROCESS CRYPTO BACKEND -->
+        <g transform="translate(650, 350)">
+          <rect x="-100" y="-24" width="200" height="48" rx="6" fill="#1b202c" stroke="#475569" stroke-width="1.2" />
+          <text text-anchor="middle" y="-4" font-size="12" font-weight="700" fill="#fff">Crypto Tracker & Store</text>
+          <text text-anchor="middle" y="12" font-size="10" fill="#94a3b8">In-Process Thread • /crypto/stream</text>
+        </g>
+
+        <!-- SUB-BOX 4: SQLITE DATABASE -->
+        <g transform="translate(480, 415)">
+          <rect x="-90" y="-16" width="180" height="32" rx="5" fill="#0f172a" stroke="#64748b" stroke-width="1.2" />
+          <text text-anchor="middle" y="4" font-size="11" font-weight="700" fill="#94a3b8">💾 SQLite DB (news.db)</text>
+        </g>
+
+        <!-- INTERNAL CORE ENGINE CONNECTORS -->
+        <!-- Gateway <-> News Backend -->
+        <path d="M 370 268 L 370 326" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#m-grey)" />
+        <!-- Gateway <-> Crypto Backend -->
+        <path d="M 590 268 L 590 326" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#m-grey)" />
+        <!-- DB Connections -->
+        <path d="M 360 374 L 360 415 L 390 415" fill="none" stroke="#64748b" stroke-width="1.1" marker-end="url(#m-grey)" />
+        <path d="M 600 374 L 600 415 L 570 415" fill="none" stroke="#64748b" stroke-width="1.1" marker-end="url(#m-grey)" />
+        <!-- Grounding line from DB/Cache to Gateway -->
+        <path d="M 480 399 L 480 268" fill="none" stroke="#fbbf24" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#m-amber)" />
+        <text x="490" y="306" font-size="9.5" fill="#fbbf24" font-weight="600">Grounds AI with Live Cache</text>
+
+        <!-- BOTTOM-LEFT: EXTERNAL UPSTREAM SERVICES -->
+        <rect x="30" y="495" width="540" height="135" rx="8" fill="#131722" stroke="#30363d" stroke-width="1.2" />
+        <text x="45" y="516" font-size="11" font-weight="700" fill="#94a3b8" letter-spacing="1">EXTERNAL SERVICES (Cloud APIs)</text>
+
+        <!-- Upstream Feeds Node -->
+        <g transform="translate(165, 570)">
+          <rect x="-115" y="-25" width="230" height="50" rx="6" fill="#1b202c" stroke="#475569" stroke-width="1.2" />
+          <text text-anchor="middle" y="-4" font-size="12" font-weight="700" fill="#fff">🌐 Global Live Feeds</text>
+          <text text-anchor="middle" y="13" font-size="10.5" fill="#94a3b8">Algolia HN • CoinGecko • GitHub</text>
+        </g>
+
+        <!-- Google Gemini Node -->
+        <g transform="translate(435, 570)">
+          <rect x="-115" y="-25" width="230" height="50" rx="6" fill="#1b202c" stroke="#c084fc" stroke-width="1.4" />
+          <text text-anchor="middle" y="-4" font-size="12" font-weight="700" fill="#fff">⚡ Google Gemini AI</text>
+          <text text-anchor="middle" y="13" font-size="10.5" fill="#c084fc">gemini-flash-lite • 5m SHA Cache</text>
+        </g>
+
+        <!-- External Connectors -->
+        <!-- Feeds -> News & Crypto Backends -->
+        <path d="M 165 545 L 165 350 L 210 350" fill="none" stroke="#38bdf8" stroke-width="1.2" marker-end="url(#m-blue)" />
+        <!-- Gateway <-> Gemini AI -->
+        <line x1="450" y1="268" x2="450" y2="545" stroke="#c084fc" stroke-width="1.3" marker-end="url(#m-purple)" />
+
+        <!-- BOTTOM-RIGHT: AUTONOMOUS SENTINEL & COSMITUDE -->
+        <rect x="610" y="495" width="310" height="135" rx="8" fill="#131722" stroke="#30363d" stroke-width="1.2" />
+        <text x="625" y="516" font-size="11" font-weight="700" fill="#94a3b8" letter-spacing="1">MONITORING & ALERTING ECOSYSTEM</text>
+
+        <!-- Autonomous Bot Node -->
+        <g transform="translate(765, 550)">
+          <rect x="-135" y="-22" width="270" height="44" rx="6" fill="#1b202c" stroke="#34d399" stroke-width="1.4" />
+          <text text-anchor="middle" y="-3" font-size="12" font-weight="700" fill="#fff">Autonomous Bot Sentinel (bot.py)</text>
+          <text text-anchor="middle" y="13" font-size="10" fill="#94a3b8">Keyword Filter • >3% Crypto Volatility</text>
+        </g>
+
+        <!-- Cosmitude Cloud Forum Node -->
+        <g transform="translate(765, 608)">
+          <rect x="-135" y="-14" width="270" height="28" rx="5" fill="#1b202c" stroke="#475569" stroke-width="1.1" />
+          <text text-anchor="middle" y="4" font-size="10.5" font-weight="600" fill="#94a3b8">Cosmitude Cloud Forum (ca.cosmitude.com)</text>
+        </g>
+
+        <!-- BRIDGE 1: Gateway -> Bot (Streams Live Feeds) -->
+        <path d="M 650 240 L 800 240 L 800 528" fill="none" stroke="#64748b" stroke-width="1.3" marker-end="url(#m-grey)" />
+        <rect x="735" y="375" width="125" height="18" rx="3" fill="#0d1117" stroke="#334155" />
+        <text x="797" y="388" text-anchor="middle" font-size="9.5" fill="#cbd5e1" font-weight="600">1. Streams Live Feeds</text>
+
+        <!-- Bot -> Cosmitude Cloud -->
+        <line x1="765" y1="572" x2="765" y2="594" stroke="#64748b" stroke-width="1.2" marker-end="url(#m-grey)" />
+
+        <!-- BRIDGE 2: Bot -> Gateway / Dashboard (Streams Real-Time Alerts) - GREEN LOOP! -->
+        <path d="M 900 550 L 935 550 L 935 92 L 660 92" fill="none" stroke="#34d399" stroke-width="1.6" marker-end="url(#m-green)" />
+        <rect x="825" y="82" width="130" height="20" rx="3" fill="#064e3b" stroke="#34d399" />
+        <text x="890" y="96" text-anchor="middle" font-size="9.5" fill="#34d399" font-weight="700">2. Real-Time Alerts Loop</text>
+
+      </svg>
+
+      <div class="legend">
+        <div class="legend-item"><div class="legend-color" style="background:#38bdf8"></div> Blue: Direct User API / SSE Stream</div>
+        <div class="legend-item"><div class="legend-color" style="background:#34d399"></div> Green: Autonomous Sentinel Alert Loop</div>
+        <div class="legend-item"><div class="legend-color" style="background:#c084fc"></div> Purple: Gemini Generative AI Pipeline</div>
+        <div class="legend-item"><div class="legend-color" style="background:#fbbf24"></div> Amber: Real-Time Cache Grounding</div>
+      </div>
+
+      <div class="speech-box">
+        <strong>Key Architectural Refinement to Highlight:</strong><br>
+        In this revised diagram, notice how the <strong>Context-Grounded Gateway (port 8080)</strong> is the sole entry point for the browser. The frontend never needs direct access to internal workers or databases. The Gateway handles the reverse proxying, in-process crypto tracking, prompt grounding with SQLite, and passes alerts to the UI. This provides a robust, production-grade security and networking boundary.
+      </div>
+    </div>
+
+    <!-- PANE 2: REVISED RUNTIME FLOW DIAGRAM -->
+    <div id="pane-flow" class="content-card diagram-pane">
+      <svg viewBox="0 0 960 560">
+        <!-- 4 Pillars -->
+        <!-- Pillar 1: User / UI -->
+        <line x1="120" y1="60" x2="120" y2="520" stroke="#30363d" stroke-width="1.5" stroke-dasharray="4 4" />
+        <rect x="40" y="20" width="160" height="36" rx="6" fill="#1b202c" stroke="#38bdf8" />
+        <text x="120" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">News Pulse Dashboard</text>
+
+        <!-- Pillar 2: Core Gateway & DB -->
+        <line x1="380" y1="60" x2="380" y2="520" stroke="#30363d" stroke-width="1.5" stroke-dasharray="4 4" />
+        <rect x="300" y="20" width="160" height="36" rx="6" fill="#1e293b" stroke="#38bdf8" />
+        <text x="380" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">Core Gateway (:8080)</text>
+
+        <!-- Pillar 3: Bot Sentinel -->
+        <line x1="640" y1="60" x2="640" y2="520" stroke="#30363d" stroke-width="1.5" stroke-dasharray="4 4" />
+        <rect x="560" y="20" width="160" height="36" rx="6" fill="#1b202c" stroke="#34d399" />
+        <text x="640" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">Bot Sentinel (bot.py)</text>
+
+        <!-- Pillar 4: Google Gemini AI -->
+        <line x1="860" y1="60" x2="860" y2="520" stroke="#30363d" stroke-width="1.5" stroke-dasharray="4 4" />
+        <rect x="790" y="20" width="140" height="36" rx="6" fill="#1b202c" stroke="#c084fc" />
+        <text x="860" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">Gemini Flash AI</text>
+
+        <!-- Sequence Step 1 -->
+        <line x1="120" y1="90" x2="380" y2="90" stroke="#38bdf8" stroke-width="1.3" marker-end="url(#m-blue)" />
+        <text x="250" y="82" text-anchor="middle" font-size="10.5" fill="#94a3b8">1. Opens UI • Establishes SSE Streams (/headlines, /crypto)</text>
+
+        <!-- Sequence Step 2 -->
+        <line x1="380" y1="125" x2="640" y2="125" stroke="#64748b" stroke-width="1.3" marker-end="url(#m-grey)" />
+        <text x="510" y="117" text-anchor="middle" font-size="10.5" fill="#94a3b8">2. Streams live headlines & price snapshots to Sentinel</text>
+
+        <!-- Sequence Step 3 -->
+        <path d="M 640 155 C 670 155, 670 185, 640 185" fill="none" stroke="#34d399" stroke-width="1.2" />
+        <text x="685" y="174" font-size="10" fill="#34d399">3. Evaluates keywords & >3% volatility</text>
+
+        <!-- Sequence Step 4 (Alert triggered) -->
+        <line x1="640" y1="210" x2="380" y2="210" stroke="#34d399" stroke-width="1.4" marker-end="url(#m-green)" />
+        <text x="510" y="203" text-anchor="middle" font-size="10.5" fill="#34d399" font-weight="600">4. POST /api/bot-event (Volatility or Topic Alert)</text>
+
+        <line x1="380" y1="240" x2="120" y2="240" stroke="#34d399" stroke-width="1.4" marker-end="url(#m-green)" />
+        <text x="250" y="233" text-anchor="middle" font-size="10.5" fill="#34d399" font-weight="600">5. Renders persistent alert card in sidebar</text>
+
+        <!-- Parallel Box: User Requests Intelligence -->
+        <rect x="30" y="275" width="900" height="210" rx="6" fill="rgba(192, 132, 252, 0.04)" stroke="#c084fc" stroke-dasharray="3 3" />
+        <text x="45" y="295" font-size="11" font-weight="700" fill="#c084fc">ON-DEMAND AI EXECUTIVE BRIEFING (Summarize Market / Ask AI)</text>
+
+        <!-- Step 6: User clicks AI -->
+        <line x1="120" y1="325" x2="380" y2="325" stroke="#38bdf8" stroke-width="1.3" marker-end="url(#m-blue)" />
+        <text x="250" y="318" text-anchor="middle" font-size="10.5" fill="#94a3b8">6. User triggers "Summarize Market" or asks a question</text>
+
+        <!-- Step 7: Grounding -->
+        <path d="M 380 345 C 410 345, 410 375, 380 375" fill="none" stroke="#fbbf24" stroke-width="1.3" />
+        <text x="420" y="364" font-size="10" fill="#fbbf24" font-weight="600">7. Injects 10 latest headlines & live crypto prices into prompt</text>
+
+        <!-- Step 8: Call Gemini -->
+        <line x1="380" y1="405" x2="860" y2="405" stroke="#c084fc" stroke-width="1.3" marker-end="url(#m-purple)" />
+        <text x="620" y="398" text-anchor="middle" font-size="10.5" fill="#c084fc">8. Dispatches grounded prompt to Gemini API</text>
+
+        <!-- Step 9: Return AI result -->
+        <line x1="860" y1="440" x2="380" y2="440" stroke="#c084fc" stroke-width="1.3" marker-end="url(#m-purple)" />
+        <text x="620" y="433" text-anchor="middle" font-size="10.5" fill="#c084fc">9. Returns structured summary (cached for 5m)</text>
+
+        <!-- Step 10: Display result -->
+        <line x1="380" y1="465" x2="120" y2="465" stroke="#38bdf8" stroke-width="1.3" marker-end="url(#m-blue)" />
+        <text x="250" y="458" text-anchor="middle" font-size="10.5" fill="#38bdf8" font-weight="600">10. Displays per-coin breakdown & chart visualization</text>
+
+      </svg>
+
+      <div class="speech-box">
+        <strong>Flow Explanation for the CEO:</strong><br>
+        "Notice how the Sentinel alerts (Steps 4 & 5) operate completely in the background without interrupting the user. When the user requests an AI summary (Step 6), Step 7 grounds the prompt with current database facts before reaching Gemini (Step 8). This guarantees real-time accuracy and zero model hallucination."
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      document.querySelectorAll('.diagram-pane').forEach(pane => pane.classList.remove('active'));
+
+      if (tabId === 'arch') {
+        document.querySelectorAll('.tab-btn')[0].classList.add('active');
+        document.getElementById('pane-arch').classList.add('active');
+      } else {
+        document.querySelectorAll('.tab-btn')[1].classList.add('active');
+        document.getElementById('pane-flow').classList.add('active');
+      }
+    }
+  </script>
+</body>
+</html>

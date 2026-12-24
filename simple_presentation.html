@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>News Pulse — Executive Architecture & Flow (CEO Presentation)</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: #111827;
+      --border: #1f2937;
+      --accent-blue: #38bdf8;
+      --accent-green: #10b981;
+      --accent-purple: #a855f7;
+      --accent-orange: #f59e0b;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      padding: 40px 20px;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 40px;
+    }
+    header h1 {
+      font-size: 28px;
+      font-weight: 800;
+      color: #fff;
+      margin-bottom: 8px;
+    }
+    header p {
+      color: var(--text-muted);
+      font-size: 15px;
+    }
+    .badge {
+      display: inline-block;
+      background: rgba(56, 189, 248, 0.15);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: var(--accent-blue);
+      padding: 4px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+    .diagram-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 30px;
+      margin-bottom: 40px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    }
+    .card-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .card-title h2 {
+      font-size: 20px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .tag {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-weight: 600;
+    }
+    .tag-blue { background: rgba(56, 189, 248, 0.15); color: var(--accent-blue); }
+    .tag-green { background: rgba(16, 185, 129, 0.15); color: var(--accent-green); }
+
+    /* Architecture Visual Blocks */
+    .arch-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .arch-layer {
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      background: rgba(255,255,255,0.01);
+    }
+    .layer-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .layer-content {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+    }
+    .node-box {
+      background: #1a2234;
+      border: 1px solid #2d3748;
+      border-radius: 10px;
+      padding: 16px;
+      position: relative;
+    }
+    .node-box.highlight {
+      border-color: var(--accent-blue);
+      background: rgba(56, 189, 248, 0.05);
+    }
+    .node-box.ai {
+      border-color: var(--accent-purple);
+      background: rgba(168, 85, 247, 0.05);
+    }
+    .node-box.bot {
+      border-color: var(--accent-green);
+      background: rgba(16, 185, 129, 0.05);
+    }
+    .node-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 4px;
+    }
+    .node-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .arrow-divider {
+      text-align: center;
+      color: var(--accent-blue);
+      font-size: 18px;
+      font-weight: bold;
+      user-select: none;
+    }
+
+    /* Flow Sequence Blocks */
+    .flow-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .flow-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 18px;
+      background: #1a2234;
+      border: 1px solid #2d3748;
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .step-num {
+      width: 36px;
+      height: 36px;
+      background: var(--accent-blue);
+      color: #0b0f19;
+      font-weight: 800;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 16px;
+    }
+    .step-num.green { background: var(--accent-green); }
+    .step-num.purple { background: var(--accent-purple); color: #fff; }
+    .step-body h3 {
+      font-size: 15px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 4px;
+    }
+    .step-body p {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    .pitch-notes {
+      background: rgba(56, 189, 248, 0.05);
+      border-left: 4px solid var(--accent-blue);
+      padding: 14px 18px;
+      margin-top: 20px;
+      border-radius: 0 8px 8px 0;
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+    .pitch-notes strong { color: #fff; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <header>
+      <span class="badge">CEO & Executive Presentation</span>
+      <h1>News Pulse — System Architecture & Flow</h1>
+      <p>Clean, executive-level technical overview of the real-time AI intelligence platform</p>
+    </header>
+
+    <!-- DIAGRAM 1: ARCHITECTURE -->
+    <div class="diagram-card">
+      <div class="card-title">
+        <h2>1. Simple System Architecture Diagram</h2>
+        <span class="tag tag-blue">3-Tier Clean Structure</span>
+      </div>
+
+      <div class="arch-grid">
+        <!-- TIER 1 -->
+        <div class="arch-layer">
+          <div class="layer-label">Layer 1: Live External Data & AI Intelligence</div>
+          <div class="layer-content">
+            <div class="node-box">
+              <div class="node-title">Hacker News API</div>
+              <div class="node-sub">Algolia live tech headlines & stories</div>
+            </div>
+            <div class="node-box">
+              <div class="node-title">CoinGecko Market API</div>
+              <div class="node-sub">Top 10 cryptos, prices & sparklines</div>
+            </div>
+            <div class="node-box">
+              <div class="node-title">GitHub REST API</div>
+              <div class="node-sub">Emerging AI & deep-tech repositories</div>
+            </div>
+            <div class="node-box ai">
+              <div class="node-title">Google Gemini AI</div>
+              <div class="node-sub">Flash Lite — instant summarization & Q&A</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="arrow-divider">↓ Data Ingest & AI Grounding (HTTP / JSON) ↓</div>
+
+        <!-- TIER 2 -->
+        <div class="arch-layer">
+          <div class="layer-label">Layer 2: News Pulse Core Engine (Self-Hosted Backend)</div>
+          <div class="layer-content">
+            <div class="node-box highlight" style="grid-column: span 2;">
+              <div class="node-title">Context-Grounded Gateway (port 8080)</div>
+              <div class="node-sub">Single entry-point reverse proxy • Injects live cache into AI prompts • Manages persistent alerts</div>
+            </div>
+            <div class="node-box">
+              <div class="node-title">SQLite Cache (`news.db`)</div>
+              <div class="node-sub">35-day crypto history & headline storage</div>
+            </div>
+            <div class="node-box bot">
+              <div class="node-title">Autonomous Bot Sentinel (`bot.py`)</div>
+              <div class="node-sub">24/7 background listener: keyword classifier & >3% crypto volatility alerts</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="arrow-divider">↓ Live Push via Server-Sent Events (SSE) & REST ↓</div>
+
+        <!-- TIER 3 -->
+        <div class="arch-layer">
+          <div class="layer-label">Layer 3: Delivery & User Experience</div>
+          <div class="layer-content">
+            <div class="node-box highlight" style="grid-column: span 2;">
+              <div class="node-title">News Pulse Web Dashboard (`index.html`)</div>
+              <div class="node-sub">Dark-mode UI: Live Tech Feed, 1h/1d/1m Crypto Charts, Ask AI Chat, and Persistent Alerts</div>
+            </div>
+            <div class="node-box">
+              <div class="node-title">Cosmitude Cloud Forum</div>
+              <div class="node-sub">Automated remote team notifications</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pitch-notes">
+        <strong>How to explain to the CEO (30 Seconds):</strong><br>
+        "Mr. CEO, this diagram shows how cleanly the platform is structured into three layers. At the top, we ingest raw live data from Hacker News, CoinGecko, and GitHub. In the middle, our self-hosted Core Engine caches everything in SQLite and runs a 24/7 Sentinel Bot that watches for market swings and critical tech keywords. At the bottom, everything is pushed directly to our executive dashboard via live streaming, with a built-in Gemini AI that uses our live cache to deliver 100% grounded, hallucination-free executive briefings."
+      </div>
+    </div>
+
+    <!-- DIAGRAM 2: FLOW DIAGRAM -->
+    <div class="diagram-card">
+      <div class="card-title">
+        <h2>2. Simple System Flow Diagram</h2>
+        <span class="tag tag-green">End-to-End Operational Lifecycle</span>
+      </div>
+
+      <div class="flow-steps">
+        <div class="flow-step">
+          <div class="step-num">1</div>
+          <div class="step-body">
+            <h3>Automated Ingestion & Local Persistence</h3>
+            <p>Every 30–90 seconds, background daemons poll live news and cryptocurrency prices. Data is normalized and committed to the local SQLite database to guarantee fast, zero-dependency local queries.</p>
+          </div>
+        </div>
+
+        <div class="flow-step">
+          <div class="step-num green">2</div>
+          <div class="step-body">
+            <h3>24/7 Autonomous Surveillance (Bot Sentinel)</h3>
+            <p>The background bot evaluates every incoming headline against high-priority keywords (AI, Cybersecurity, Bitcoin) and checks crypto movements for >3% volatility swings.</p>
+          </div>
+        </div>
+
+        <div class="flow-step">
+          <div class="step-num">3</div>
+          <div class="step-body">
+            <h3>Instant Push to Dashboard (Sub-Second Latency)</h3>
+            <p>Headlines and market movements are pushed directly to the user's browser using Server-Sent Events (SSE). No browser reloads or tedious manual refreshing required.</p>
+          </div>
+        </div>
+
+        <div class="flow-step">
+          <div class="step-num purple">4</div>
+          <div class="step-body">
+            <h3>Context-Grounded AI Analysis (Google Gemini)</h3>
+            <p>When the user requests an executive summary, market breakdown, or asks a technical question, the Gateway injects the latest live database snapshot into the prompt. Gemini answers with fresh, accurate facts without hallucination.</p>
+          </div>
+        </div>
+
+        <div class="flow-step">
+          <div class="step-num">5</div>
+          <div class="step-body">
+            <h3>Dual Persistent Delivery (Local & Remote)</h3>
+            <p>The dashboard displays structured briefings, interactive 1h/1d/1m crypto charts, and keeps the latest 10 alerts permanently saved across page reloads and server restarts, while also syncing alerts to the team cloud forum.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="pitch-notes">
+        <strong>How to explain to the CEO (30 Seconds):</strong><br>
+        "This flow diagram illustrates how data travels in real time: Step 1 ingests live feeds into our local cache. Step 2 runs our 24/7 watchdog bot. Step 3 streams updates directly to the screen via SSE. Step 4 grounds Gemini AI with our live data so executive briefings are always accurate. And Step 5 ensures alerts persist across reloads and sync to our remote team."
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

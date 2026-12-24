@@ -6,17 +6,26 @@ __pycache__/
 # Local SQLite Database files (generated at runtime)
 news.db
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
 # Generated runtime cache & template JSON files
 NewsSystemTemplate_*.txt
+bot_events.json
 *.log
 
 # Environment & Secret files
 .env
 .env.*
+!.env.example
 *.env
+
+# Virtual environment & local uploads
+.venv/
+uploads/
+public/
 
 # IDE & OS generated files
 .vscode/

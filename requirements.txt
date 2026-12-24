@@ -1,2 +1,5 @@
-requests
-python-dotenv
+requests==2.34.2
+python-dotenv==1.2.4
+Pillow==13.0.0
+argon2-cffi==25.1.0
+tzdata

@@ -1,0 +1,62 @@
+services:
+  - type: web
+    name: news-pulse-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NEWS_BACKEND_PORT
+        value: "8000"
+      - key: NEWS_BACKEND_HOST
+        value: 127.0.0.1
+      - key: TRUST_PROXY
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: ENABLE_BOT
+        value: "false"
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "false"
+      - key: MIN_PASSWORD_LENGTH
+        value: "1"
+      - key: CRYPTO_POLL_SECONDS
+        value: "60"
+      - key: CRYPTO_RETENTION_DAYS
+        value: "7"
+      - key: EMAIL_MODE
+        value: console
+      # Turso (libSQL) persistent database + avatar blob storage
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      # Public Render URL so Vercel frontend opens SSE streams directly (avoids Vercel proxy timeout)
+      - key: PUBLIC_SSE_BASE_URL
+        sync: false
+      # Your Vercel frontend URL (keeps CSRF/Origin checks working through the /api/* rewrite proxy)
+      - key: APP_BASE_URL
+        sync: false
+      - key: TRUSTED_ORIGINS
+        sync: false
+      # Optional Gemini AI
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      # Optional SMTP email
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      # Optional Cosmitude Bridge bot (also set ENABLE_BOT=true if used)
+      - key: COSMITUDE_USERNAME
+        sync: false
+      - key: COSMITUDE_PASSWORD
+        sync: false
