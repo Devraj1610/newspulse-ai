@@ -149,13 +149,53 @@ def _fetch_coins() -> list | None:
         return None
 
 
+def _load_latest_from_db() -> list:
+    """Seed in-memory coins from the latest persisted crypto_prices snapshot (avoids blank UI on CoinGecko 429)."""
+    try:
+        with _lock:
+            row = _db.execute("SELECT MAX(ts) FROM crypto_prices").fetchone()
+            if not row or row[0] is None:
+                return []
+            latest_ts = row[0]
+            rows = _db.execute(
+                "SELECT coin_id, symbol, name, price, change_1h, change_24h, change_7d, market_cap, volume "
+                "FROM crypto_prices WHERE ts = ? ORDER BY market_cap DESC LIMIT 10",
+                (latest_ts,),
+            ).fetchall()
+        coins = []
+        for r in rows:
+            coins.append({
+                "id": r[0],
+                "symbol": (r[1] or "").lower(),
+                "name": r[2] or r[0],
+                "current_price": r[3] or 0,
+                "price_change_percentage_1h_in_currency": r[4] or 0,
+                "price_change_percentage_24h_in_currency": r[5] or 0,
+                "price_change_percentage_7d_in_currency": r[6] or 0,
+                "market_cap": r[7] or 0,
+                "total_volume": r[8] or 0,
+                "sparkline_in_7d": {"price": []},
+                "image": "",
+            })
+        return coins
+    except Exception as e:
+        print("[crypto] DB seed error:", e)
+        return []
+
+
 def _poll_loop():
+    global _latest_coins
+    seed = _load_latest_from_db()
+    if seed:
+        with _cache_lock:
+            if not _latest_coins:
+                _latest_coins = seed
+        print(f"[crypto] Seeded {len(seed)} coins from DB snapshot.")
     backoff = POLL_SECONDS
     while True:
         coins = _fetch_coins()
         if coins:
             with _cache_lock:
-                global _latest_coins
                 _latest_coins = coins
             _save_snapshot(coins)
             print(f"[crypto] Updated {len(coins)} coins.")
