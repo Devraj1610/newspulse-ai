@@ -1049,6 +1049,8 @@ def save_user_avatar(user_id: int, raw_bytes: bytes) -> tuple[int, dict]:
             # Re-encoding drops all EXIF/GPS/embedded metadata chunks
             thumb.save(out, format="WEBP", quality=85, method=4)
             processed_bytes = out.getvalue()
+            if not processed_bytes:
+                return 500, {"error": "Could not encode profile photo."}
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
         return 400, {"error": "Could not read image. Please upload a valid JPG, PNG, or WebP file."}
 
@@ -1152,7 +1154,7 @@ def get_user_avatar_bytes(user_id: int) -> Optional[tuple[bytes, str]]:
     if not row:
         return None
     mime = row["avatar_mime"] or "image/webp"
-    if row["avatar_data"] is not None:
+    if row["avatar_data"]:
         return bytes(row["avatar_data"]), mime
     if not row["avatar_filename"]:
         return None

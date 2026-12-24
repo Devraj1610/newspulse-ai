@@ -1285,9 +1285,10 @@ class Gateway(BaseHTTPRequestHandler):
             ctype=mime,
             extra_headers={
                 "Cache-Control": "private, no-store, max-age=0",
+                "Pragma": "no-cache",
                 "Content-Disposition": 'inline; filename="avatar.webp"',
             },
-            no_store=True,
+            no_store=False,
         )
 
     def _handle_scoped_user_get(self, target_id: int, resource: str):

@@ -77,7 +77,14 @@ def _decode_cell(cell: dict[str, Any]) -> Any:
     if ctype == "float":
         return float(cell.get("value", 0.0))
     if ctype == "blob":
-        return base64.b64decode(cell.get("base64", ""))
+        b64 = str(cell.get("base64", "") or "").strip()
+        if not b64:
+            return b""
+        # Pad base64 if server omits trailing '='
+        pad = -len(b64) % 4
+        if pad:
+            b64 += "=" * pad
+        return base64.b64decode(b64)
     return cell.get("value", "")
 
 

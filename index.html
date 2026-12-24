@@ -6659,10 +6659,17 @@ function updateAuthUI() {
     const initialsEl = $('authUserInitials');
     if (initialsEl) {
       if (authState.user.has_avatar && authState.user.avatar_url) {
-        const img = document.createElement('img');
-        img.src = authState.user.avatar_url;
-        img.alt = '';
-        initialsEl.replaceChildren(img);
+        const curImg = initialsEl.querySelector('img');
+        if (!curImg || curImg.getAttribute('data-avatar-url') !== authState.user.avatar_url) {
+          const img = document.createElement('img');
+          img.setAttribute('data-avatar-url', authState.user.avatar_url);
+          img.src = authState.user.avatar_url;
+          img.alt = '';
+          img.onerror = () => {
+            initialsEl.textContent = name.trim().charAt(0).toUpperCase() || '?';
+          };
+          initialsEl.replaceChildren(img);
+        }
       } else {
         initialsEl.textContent = name.trim().charAt(0).toUpperCase() || '?';
       }
@@ -6816,11 +6823,15 @@ function renderDashboardFromState() {
   const removeBtn = $('dashRemoveAvatarBtn');
   if (frame) {
     if (u.has_avatar && u.avatar_url) {
-      const img = document.createElement('img');
-      img.src = u.avatar_url;
-      img.alt = `${u.username || 'User'} profile photo`;
-      img.onerror = () => { frame.innerHTML = DEFAULT_AVATAR_SVG; };
-      frame.replaceChildren(img);
+      const curImg = frame.querySelector('img');
+      if (!curImg || curImg.getAttribute('data-avatar-url') !== u.avatar_url) {
+        const img = document.createElement('img');
+        img.setAttribute('data-avatar-url', u.avatar_url);
+        img.alt = `${u.username || 'User'} profile photo`;
+        img.onerror = () => { frame.innerHTML = DEFAULT_AVATAR_SVG; };
+        img.src = u.avatar_url;
+        frame.replaceChildren(img);
+      }
       if (uploadBtn) uploadBtn.textContent = 'Change photo';
       if (removeBtn) removeBtn.style.display = 'inline-flex';
     } else {
