@@ -3826,7 +3826,7 @@ dialog.auth-dialog::backdrop {
             <div class="ask-header">
               <div class="ask-header-text">
                 <div class="ask-title" id="activeChatTitle">Ask AI</div>
-                <div class="ask-subtitle" id="activeChatSubtitle">Ask anything about today's news or crypto. Answers are grounded in live data.</div>
+                <div class="ask-subtitle" id="activeChatSubtitle">Ask anything — powered by News Pulse tech news, live crypto, and real-time web search.</div>
               </div>
               <div class="ask-header-actions">
                 <button class="btn-quick-new-chat" onclick="createNewConversation()" title="Start a fresh conversation">+ New Chat</button>
@@ -5306,7 +5306,7 @@ function renderActiveConversation() {
 
   if (!conv) {
     if (titleEl) titleEl.textContent = 'Ask AI';
-    if (subtitleEl) subtitleEl.textContent = "Ask anything about today's news or crypto. Answers are grounded in live data.";
+    if (subtitleEl) subtitleEl.textContent = "Ask anything — powered by News Pulse tech news, live crypto, and real-time web search.";
     if (delBtn) delBtn.style.display = 'none';
     if (historyEl) historyEl.innerHTML = '';
     return;
@@ -5315,7 +5315,7 @@ function renderActiveConversation() {
   const msgCount = (conv.messages || []).length;
   if (msgCount === 0) {
     if (titleEl) titleEl.textContent = 'Ask AI';
-    if (subtitleEl) subtitleEl.textContent = "Ask anything about today's news or crypto. Answers are grounded in live data.";
+    if (subtitleEl) subtitleEl.textContent = "Ask anything — powered by News Pulse tech news, live crypto, and real-time web search.";
     if (delBtn) delBtn.style.display = 'none';
   } else {
     if (titleEl) titleEl.textContent = conv.title || 'Conversation';

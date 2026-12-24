@@ -18,7 +18,8 @@
   /api/top-stories/refresh    -> trigger backend trend discovery refresh (POST)
 The dashboard and the Cosmitude bot both talk to this, never to the news service directly.
 """
-import datetime, hashlib, json, os, queue, re, secrets, time, threading, urllib.parse
+import concurrent.futures, datetime, hashlib, html as _html, ipaddress, json, os, queue, re, secrets, socket, time, threading, urllib.parse
+import xml.etree.ElementTree as ET
 from collections import deque
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -56,7 +57,7 @@ except Exception:
     pass
 INDEX         = Path(__file__).parent / "index.html"
 GEMINI_KEY    = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL  = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
+GEMINI_MODEL  = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_URL    = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 GEMINI_CACHE_TTL = 300   # seconds
 
@@ -263,34 +264,374 @@ def get_github_trending(force_refresh=False, page=1):
         return []
 
 
-# ── Live Web Search Helper ───────────────────────────────────────────────────
-def _live_web_search(query: str, max_results: int = 5) -> list[str]:
-    """Perform real-time internet search via DuckDuckGo to ground AI in current facts."""
-    if not query:
+# ── Live Web Search & Safe Page Crawler Helpers ─────────────────────────────
+_WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+_CRAWL_SKIP_DOMAINS = (
+    "youtube.com", "youtu.be", "music.youtube.com", "instagram.com", "facebook.com",
+    "twitter.com", "x.com", "tiktok.com", "linkedin.com", "reddit.com", "pinterest.com",
+    "news.google.com", "accounts.google.com", "login.", "signup.",
+)
+_CRAWL_SKIP_EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".mp4", ".mp3", ".zip", ".exe", ".csv")
+_QUESTION_STOP = {
+    "what", "is", "the", "are", "was", "were", "who", "when", "where", "why", "how",
+    "give", "me", "tell", "about", "their", "them", "they", "this", "that", "for",
+    "and", "with", "from", "into", "can", "you", "please", "list", "show", "find",
+    "explain", "does", "did", "will", "would", "could", "should", "have", "has", "had",
+}
+
+
+def _clean_html_text(raw: str) -> str:
+    txt = re.sub(r'<[^>]+>', ' ', raw or '')
+    txt = _html.unescape(txt)
+    return re.sub(r'\s+', ' ', txt).strip()
+
+
+def _build_search_queries(question: str) -> list[str]:
+    """Produce 1-3 concise search queries (splitting multi-part 'and' questions)."""
+    q = re.sub(r'[\r\n\t]+', ' ', (question or '')).strip()
+    if not q:
         return []
+    q_stripped = re.sub(r'^(?:can you|could you|please|tell me|give me|show me)\s+', '', q, flags=re.I).strip(' ?!.')
+    queries = [q_stripped or q]
+
+    # Split multi-part questions like "current standings of fc barcelona and give their current lineup"
+    parts = re.split(r'\s+(?:and|also|plus|as well as)\s+', q_stripped, maxsplit=1, flags=re.I)
+    if len(parts) == 2:
+        p1, p2 = parts[0].strip(' ?!.,'), parts[1].strip(' ?!.,')
+        p1 = re.sub(r'^(?:what(?:\s+is|\s+are|\'s)?|who(?:\s+is|\s+are)?|give(?:\s+me)?|show(?:\s+me)?|tell(?:\s+me)?)\s+', '', p1, flags=re.I).strip()
+        p2 = re.sub(r'^(?:give(?:\s+me)?|show(?:\s+me)?|list|tell(?:\s+me)?|what(?:\s+is|\s+are)?)\s+', '', p2, flags=re.I).strip()
+        # Carry entity from p1 into p2 when p2 uses "their"/"its"
+        if re.search(r'\b(?:their|its)\b', p2, flags=re.I):
+            entity_match = re.search(r'\b(?:of|for|about)\s+([A-Za-z0-9 .\-&]{2,40})$', p1, flags=re.I)
+            entity = entity_match.group(1).strip() if entity_match else ''
+            if entity:
+                p2 = re.sub(r'\b(?:their|its)\b', entity, p2, flags=re.I)
+        if len(p1) >= 4:
+            queries.append(p1)
+        if len(p2) >= 4:
+            queries.append(p2)
+
+    seen = set()
+    out = []
+    for item in queries:
+        key = item.lower().strip()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out[:3]
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """Reject non-HTTP(S), private/loopback/reserved IPs (SSRF guard), and binary/login pages."""
     try:
-        clean_q = re.sub(r'[\r\n\t]+', ' ', query).strip()
-        url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(clean_q)
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5"
-        }
-        r = requests.get(url, headers=headers, timeout=6)
-        if not r.ok:
-            return []
-        
-        matches = re.findall(r'<a class="result__snippet[^"]*"[^>]*>(.*?)</a>', r.text, re.DOTALL)
-        snippets = []
-        for m in matches[:max_results]:
-            clean = re.sub(r'<[^>]+>', '', m).strip()
-            clean = clean.replace('&quot;', '"').replace('&#x27;', "'").replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
-            if clean and len(clean) > 20:
-                snippets.append(clean)
-        return snippets
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").lower().strip()
+        if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+            return False
+        if any(skip in host for skip in _CRAWL_SKIP_DOMAINS):
+            return False
+        path_l = (parsed.path or "").lower()
+        if any(path_l.endswith(ext) for ext in _CRAWL_SKIP_EXTS):
+            return False
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        if not infos:
+            return False
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _crawl_page_text(url: str, max_chars: int = 1400) -> str:
+    """Safely fetch and extract readable text from a public web page (bounded size & timeout)."""
+    if not _is_safe_public_url(url):
+        return ""
+    try:
+        r = requests.get(
+            url,
+            headers={
+                "User-Agent": _WEB_UA,
+                "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                "Accept-Language": "en-US,en;q=0.8",
+            },
+            timeout=(3, 4),
+            stream=True,
+            allow_redirects=True,
+        )
+        if r.status_code != 200:
+            r.close()
+            return ""
+        # Check final URL after redirects for SSRF safety
+        if r.url and r.url != url and not _is_safe_public_url(r.url):
+            r.close()
+            return ""
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if "html" not in ctype and "text/plain" not in ctype:
+            r.close()
+            return ""
+        chunks = []
+        total = 0
+        for chunk in r.iter_content(chunk_size=16384):
+            if not chunk:
+                continue
+            chunks.append(chunk)
+            total += len(chunk)
+            if total >= 256_000:
+                break
+        r.close()
+        raw_html = b"".join(chunks).decode(r.encoding or "utf-8", errors="ignore")
+        low = raw_html[:5000].lower()
+        if any(sig in low for sig in ("captcha", "verify you are human", "just a moment...", "cf-challenge", "access denied")):
+            return ""
+        cleaned = re.sub(r'<(script|style|noscript|svg|nav|footer|header|form|aside)\b[^>]*>.*?</\1>', ' ', raw_html, flags=re.I | re.S)
+        cleaned = _clean_html_text(cleaned)
+        if len(cleaned) < 120:
+            return ""
+        return cleaned[:max_chars]
+    except Exception:
+        return ""
+
+
+def _search_ddg(query: str, max_results: int = 5) -> dict:
+    """Best-effort DuckDuckGo HTML search; skips immediately if blocked or challenged."""
+    out = {"snippets": [], "links": []}
+    try:
+        url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
+        r = requests.get(
+            url,
+            headers={
+                "User-Agent": _WEB_UA,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.7",
+            },
+            timeout=5,
+        )
+        if r.status_code != 200:
+            return out
+        body = r.text
+        if "anomaly-modal" in body or "captcha" in body.lower():
+            return out
+        # Extract result links (unwrap uddg redirect parameter)
+        for href in re.findall(r'class="result__a"[^>]*href="([^"]+)"', body):
+            href = _html.unescape(href)
+            if "uddg=" in href:
+                qs = parse_qs(urlparse(href).query)
+                href = qs.get("uddg", [href])[0]
+            if href.startswith("http"):
+                out["links"].append(href)
+            if len(out["links"]) >= max_results:
+                break
+        for m in re.findall(r'class="result__snippet[^"]*"[^>]*>(.*?)</a>', body, re.DOTALL):
+            clean = _clean_html_text(m)
+            if len(clean) > 20:
+                out["snippets"].append(clean)
+            if len(out["snippets"]) >= max_results:
+                break
     except Exception as e:
-        print("[web_search] error:", e)
-        return []
+        print("[web_search:ddg] error:", e)
+    return out
+
+
+def _search_google_news_rss(query: str, max_results: int = 6) -> list[str]:
+    """Fetch fresh real-world news items from Google News RSS (cloud-friendly)."""
+    items_out = []
+    try:
+        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+        r = requests.get(url, headers={"User-Agent": "NewsPulse/2.0"}, timeout=6)
+        if not r.ok:
+            return items_out
+        root = ET.fromstring(r.content)
+        for it in root.findall(".//item")[:max_results]:
+            title = (it.findtext("title") or "").strip()
+            pub = (it.findtext("pubDate") or "").strip()
+            pub_short = " ".join(pub.split()[:4]) if pub else ""
+            if title:
+                items_out.append(f"{title}" + (f" ({pub_short})" if pub_short else ""))
+    except Exception as e:
+        print("[web_search:gnews] error:", e)
+    return items_out
+
+
+def _search_bing_news_rss(query: str, max_results: int = 5) -> list[str]:
+    """Fetch fresh web news items from Bing News RSS (cloud-friendly)."""
+    items_out = []
+    try:
+        url = f"https://www.bing.com/news/search?q={urllib.parse.quote(query)}&format=rss"
+        r = requests.get(url, headers={"User-Agent": _WEB_UA}, timeout=6)
+        if not r.ok or "<item>" not in r.text:
+            return items_out
+        root = ET.fromstring(r.content)
+        for it in root.findall(".//item")[:max_results]:
+            title = (it.findtext("title") or "").strip()
+            desc = _clean_html_text(it.findtext("description") or "")
+            pub = (it.findtext("pubDate") or "").strip()
+            pub_short = " ".join(pub.split()[:4]) if pub else ""
+            if title:
+                line = title
+                if desc and desc.lower() != title.lower():
+                    line += f" — {desc[:220]}"
+                if pub_short:
+                    line += f" ({pub_short})"
+                items_out.append(line)
+    except Exception as e:
+        print("[web_search:bing] error:", e)
+    return items_out
+
+
+def _search_wikipedia(query: str, max_results: int = 2) -> list[str]:
+    """Fetch factual reference extracts from Wikipedia's official JSON API."""
+    extracts = []
+    try:
+        headers = {"User-Agent": "NewsPulse/2.0 (https://newspulse-ai-one.vercel.app)"}
+        r = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": max_results},
+            headers=headers,
+            timeout=5,
+        )
+        if not r.ok:
+            return extracts
+        hits = r.json().get("query", {}).get("search", [])
+        titles = [h.get("title") for h in hits if h.get("title")][:max_results]
+        if not titles:
+            return extracts
+        r2 = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "prop": "extracts",
+                "exintro": 1,
+                "explaintext": 1,
+                "exchars": 650,
+                "titles": "|".join(titles),
+                "format": "json",
+            },
+            headers=headers,
+            timeout=5,
+        )
+        if not r2.ok:
+            return extracts
+        pages = r2.json().get("query", {}).get("pages", {})
+        for p in pages.values():
+            t = (p.get("title") or "").strip()
+            ex = re.sub(r'\s+', ' ', (p.get("extract") or "")).strip()
+            if t and ex:
+                extracts.append(f"[Wikipedia: {t}] {ex}")
+    except Exception as e:
+        print("[web_search:wiki] error:", e)
+    return extracts
+
+
+def _live_web_search(query: str, max_results: int = 12) -> dict:
+    """Multi-source real-time web search + safe page crawl for grounding Ask AI."""
+    sub_queries = _build_search_queries(query)
+    if not sub_queries:
+        return {"snippets": [], "crawled": [], "sources": []}
+
+    snippets: list[str] = []
+    links: list[str] = []
+    sources_used: list[str] = []
+    wiki_extracts: list[str] = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        f_ddg = [pool.submit(_search_ddg, q, 4) for q in sub_queries]
+        f_gn = [pool.submit(_search_google_news_rss, q, 5) for q in sub_queries]
+        f_bn = [pool.submit(_search_bing_news_rss, q, 4) for q in sub_queries[:2]]
+        f_wk = [pool.submit(_search_wikipedia, q, 1) for q in sub_queries[:2]]
+
+        for f in f_gn:
+            try:
+                res = f.result(timeout=7)
+                if res:
+                    snippets.extend(res)
+                    if "google_news" not in sources_used:
+                        sources_used.append("google_news")
+            except Exception:
+                pass
+        for f in f_bn:
+            try:
+                res = f.result(timeout=7)
+                if res:
+                    snippets.extend(res)
+                    if "bing_news" not in sources_used:
+                        sources_used.append("bing_news")
+            except Exception:
+                pass
+        for f in f_ddg:
+            try:
+                res = f.result(timeout=6)
+                if res.get("snippets"):
+                    snippets.extend(res["snippets"])
+                    if "duckduckgo" not in sources_used:
+                        sources_used.append("duckduckgo")
+                links.extend(res.get("links", []))
+            except Exception:
+                pass
+        for f in f_wk:
+            try:
+                res = f.result(timeout=6)
+                if res:
+                    wiki_extracts.extend(res)
+                    if "wikipedia" not in sources_used:
+                        sources_used.append("wikipedia")
+            except Exception:
+                pass
+
+    # Deduplicate snippets and keep highest-signal results
+    seen_s = set()
+    dedup_snippets = []
+    for s in snippets:
+        key = s.lower()[:90]
+        if key not in seen_s:
+            seen_s.add(key)
+            dedup_snippets.append(s)
+        if len(dedup_snippets) >= max_results:
+            break
+
+    # Deduplicate crawl candidate URLs and crawl up to 2 top public pages in parallel
+    seen_l = set()
+    crawl_urls = []
+    for u in links:
+        if u not in seen_l and _is_safe_public_url(u):
+            seen_l.add(u)
+            crawl_urls.append(u)
+        if len(crawl_urls) >= 2:
+            break
+
+    crawled: list[str] = []
+    if crawl_urls:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_crawl = [(u, pool.submit(_crawl_page_text, u, 1300)) for u in crawl_urls]
+            for u, fut in f_crawl:
+                try:
+                    txt = fut.result(timeout=5)
+                    if txt:
+                        dom = urlparse(u).netloc.replace("www.", "")
+                        crawled.append(f"[{dom}] {txt}")
+                        if "web_crawl" not in sources_used:
+                            sources_used.append("web_crawl")
+                except Exception:
+                    pass
+
+    dedup_wiki = []
+    seen_w = set()
+    for w in wiki_extracts:
+        key = w[:60].lower()
+        if key not in seen_w:
+            seen_w.add(key)
+            dedup_wiki.append(w)
+
+    return {
+        "snippets": dedup_snippets,
+        "wiki": dedup_wiki,
+        "crawled": crawled,
+        "sources": sources_used,
+    }
 
 # ── Gemini AI helper ─────────────────────────────────────────────────────────
 _AI_OFFLINE = not bool(GEMINI_KEY)
@@ -308,10 +649,11 @@ def _gemini_call(prompt: str) -> str | None:
 
     candidate_models = [
         GEMINI_MODEL,
-        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
         "gemini-flash-lite-latest",
-        "gemini-flash-latest",
         "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
     ]
     seen = set()
     models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
@@ -1341,29 +1683,59 @@ class Gateway(BaseHTTPRequestHandler):
                 "ai_offline": True,
                 "conversation_id": conversation_id,
             }
-        # Build context from latest news + crypto
+
+        q_tokens = {
+            t for t in re.findall(r"[a-z0-9]{3,}", question.lower())
+            if t not in _QUESTION_STOP
+        }
+
+        # 1. Website's existing tech news (prioritize headlines matching the user's question)
         news_ctx = ""
+        matched_news_count = 0
         try:
-            r = requests.get(f"{BACKEND}/headlines?limit=20", timeout=5)
+            r = requests.get(f"{BACKEND}/headlines?limit=40", timeout=5)
             if r.ok:
-                headlines = [h.get("title", "") for h in r.json()[:20]]
-                news_ctx = "Latest news headlines:\n" + "\n".join(f"- {h}" for h in headlines)
+                all_rows = r.json() if isinstance(r.json(), list) else []
+                scored = []
+                for h in all_rows:
+                    t = (h.get("title") or "").strip()
+                    if not t:
+                        continue
+                    src = (h.get("source") or "HN").strip()
+                    overlap = sum(1 for tok in q_tokens if tok in t.lower())
+                    scored.append((overlap, t, src))
+                matched_news_count = sum(1 for ov, _, _ in scored if ov > 0)
+                matched = [x for x in scored if x[0] > 0]
+                matched.sort(key=lambda x: x[0], reverse=True)
+                chosen = matched[:10]
+                if len(chosen) < 12:
+                    existing_titles = {x[1] for x in chosen}
+                    for x in scored:
+                        if x[1] not in existing_titles:
+                            chosen.append(x)
+                            if len(chosen) >= 15:
+                                break
+                if chosen:
+                    news_ctx = "News Pulse Website Tech News (only cite if relevant to the user's question):\n" + "\n".join(
+                        f"- [{src}] {t}" for _, t, src in chosen
+                    )
         except Exception:
             pass
 
+        # 2. Live crypto prices from website
         crypto_ctx = ""
         if _HAS_CRYPTO:
             try:
                 coins = _crypto.get_current_crypto()
-                crypto_ctx = "\nLive crypto prices:\n" + "\n".join(
-                    f"- {c['name']}: ${c['price']:,.2f} (24h {c['change_24h']:+.2f}%)"
-                    for c in coins[:10]
-                )
+                if coins:
+                    crypto_ctx = "\nNews Pulse Live Crypto Prices (only cite if relevant to the user's question):\n" + "\n".join(
+                        f"- {c['name']} ({c['symbol']}): ${c['price']:,.2f} (24h {c['change_24h']:+.2f}%)"
+                        for c in coins[:10]
+                    )
             except Exception:
                 pass
 
-        # Context Limiting: keep system prompt + most recent messages (up to 10 messages)
-        # and truncate individually long messages to avoid token exhaustion.
+        # 3. Conversation context (up to last 10 messages)
         history_ctx = ""
         if history and isinstance(history, list):
             trimmed = history[-10:] if len(history) > 10 else history
@@ -1380,43 +1752,64 @@ class Gateway(BaseHTTPRequestHandler):
             if hist_lines:
                 history_ctx = "\nPrevious conversation history:\n" + "\n".join(hist_lines)
 
-        # Real-time Web Search grounding
-        web_ctx = ""
+        # 4. Multi-source live internet search + safe page crawling
+        web_data = {"snippets": [], "wiki": [], "crawled": [], "sources": []}
         try:
-            web_snippets = _live_web_search(question)
-            if web_snippets:
-                web_ctx = "\nLive Internet Search Results (current as of today):\n" + "\n".join(f"- {s}" for s in web_snippets)
+            web_data = _live_web_search(question, max_results=12)
         except Exception as e:
             print("[gateway] web search error:", e)
 
-        today_str = datetime.datetime.now().strftime("%B %Y")
+        web_parts = []
+        if web_data.get("snippets"):
+            web_parts.append(
+                "Live Internet Search & News Results (current):\n"
+                + "\n".join(f"- {s}" for s in web_data["snippets"])
+            )
+        if web_data.get("wiki"):
+            web_parts.append(
+                "Reference Articles (Wikipedia):\n"
+                + "\n".join(f"- {w}" for w in web_data["wiki"])
+            )
+        if web_data.get("crawled"):
+            web_parts.append(
+                "Crawled Web Page Excerpts:\n"
+                + "\n".join(f"- {c}" for c in web_data["crawled"])
+            )
+        web_ctx = "\n\n".join(web_parts)
+
+        today_str = datetime.datetime.now().strftime("%B %d, %Y")
 
         prompt = (
-            f"You are News Pulse AI — an expert, comprehensive technology, markets, and cryptocurrency assistant.\n"
+            f"You are News Pulse AI — a helpful, knowledgeable general-purpose assistant that can answer ANY question "
+            f"(tech, AI, startups, crypto, sports, music, science, coding, history, current events, and everyday topics).\n"
             f"Today's date is: {today_str}.\n\n"
-            f"{news_ctx}\n{crypto_ctx}\n{web_ctx}\n{history_ctx}\n\n"
-            "SOURCES (use in this order):\n"
-            "1. APP DATA: the Top Stories, Live Crypto prices and live alerts provided above. Treat these as the primary source for this app.\n"
-            "2. INTERNET SEARCH: The Live Internet Search Results provided above contain up-to-date real-world facts from the web. Use them directly to answer questions about recent hardware, releases, prices, companies, and current events. Never answer from obsolete memory.\n"
-            "3. GENERAL KNOWLEDGE: only for background and explanations that don't change over time.\n"
-            "If sources disagree, prefer the most recent one and mention the difference.\n\n"
-            "HOW TO ANSWER:\n"
-            "- Start with a direct answer in 1-2 sentences.\n"
-            "- Then give supporting details as short bullet points (max 5), with key numbers, names and dates in bold.\n"
-            "- For 'why is X up/down' questions, use three short parts: Current price and change, Likely reasons, What to watch.\n"
-            "- For 'explain this headline' questions, use two parts: What happened, Why it matters.\n"
-            "- Do NOT include a 'Sources:' line or citations list in the answer; provide only the direct answer and content.\n"
-            "- Keep answers under 150 words unless the user asks for more detail.\n"
-            "- Use plain language. Don't repeat the question or add filler.\n"
-            "- Use earlier messages in this conversation to understand follow-up questions.\n"
-            "- If you can't find reliable information, say so and share what you did find. Never invent prices, quotes, numbers or sources.\n"
-            "- For crypto and finance, give information, not financial advice. Add a one-line reminder only if the user asks whether to buy or sell.\n\n"
+            f"{news_ctx}\n{crypto_ctx}\n\n{web_ctx}\n{history_ctx}\n\n"
+            "HOW TO USE SOURCES:\n"
+            "1. If the question relates to tech news, AI, startups, security, or crypto, ALWAYS check and reference the relevant items from 'News Pulse Website Tech News' and 'News Pulse Live Crypto Prices' first, then combine them with the Live Internet Search & Crawled Web Page results.\n"
+            "2. For ANY question (including sports, entertainment, rankings, lineups, standings, current events, etc.), use the 'Live Internet Search & News Results', 'Crawled Web Page Excerpts', and 'Reference Articles' to give the most accurate, up-to-date answer.\n"
+            "3. For timeless or general knowledge questions (e.g. explanations, coding, music, history, concepts) where search results are sparse, answer directly using your own knowledge.\n"
+            "4. CRITICAL: NEVER dump unrelated News Pulse tech or crypto headlines into the answer! If the user asks about football/FC Barcelona/music/movies, do NOT mention unrelated Tesla, OpenAI, SpaceX, or Bitcoin headlines.\n"
+            "5. If live search only provides partial real-time details (for example, recent match standings clues instead of the full exact table or exact bench), clearly share what the latest search results DO show with their dates, and briefly note which specific live number wasn't confirmed. Never fabricate exact current scores, rankings, or prices.\n\n"
+            "FORMAT:\n"
+            "- Start with a clear, direct answer in 1-2 sentences.\n"
+            "- Follow with concise bullet points or short sections (bolding key names, numbers, teams, songs, or dates).\n"
+            "- Do NOT include a 'Sources:' line or citations list at the end.\n"
+            "- Keep answers concise and readable (usually under 220 words; longer only if the user asks for a list like 'top 10' or multi-part details like standings + lineup).\n"
+            "- Understand follow-up questions using the conversation history.\n"
+            "- For crypto/finance, add a one-line 'not financial advice' reminder only if the user asks whether to buy or sell.\n\n"
             f"User question: {question}"
         )
         text = _gemini_call(prompt)
         if text:
             clean_text = re.sub(r'(?i)\n+\s*\*{0,2}sources?\*{0,2}:.*$', '', text.strip()).strip()
-            return {"answer": clean_text or text.strip(), "ai_mode": True, "conversation_id": conversation_id}
+            return {
+                "answer": clean_text or text.strip(),
+                "ai_mode": True,
+                "conversation_id": conversation_id,
+                "web_sources": web_data.get("sources", []),
+                "web_results_count": len(web_data.get("snippets", [])) + len(web_data.get("crawled", [])) + len(web_data.get("wiki", [])),
+                "site_news_matches": matched_news_count,
+            }
         return {"answer": "Sorry, I couldn't get a response right now. Please try again.", "ai_mode": False, "conversation_id": conversation_id}
 
     # ── SSE streams ───────────────────────────────────────────────────────────
