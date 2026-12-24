@@ -216,6 +216,35 @@ def get_current_crypto() -> list:
 _chart_cache: dict[str, tuple[float, list]] = {}
 _chart_lock = threading.Lock()
 
+_COINBASE_PRODUCTS = {
+    "bitcoin": "BTC-USD",
+    "ethereum": "ETH-USD",
+    "solana": "SOL-USD",
+    "ripple": "XRP-USD",
+    "dogecoin": "DOGE-USD",
+    "cardano": "ADA-USD",
+    "chainlink": "LINK-USD",
+    "avalanche-2": "AVAX-USD",
+    "polkadot": "DOT-USD",
+    "litecoin": "LTC-USD",
+    "tether": "USDT-USD",
+    "hyperliquid": "HYPE-USD",
+}
+
+_KRAKEN_PAIRS = {
+    "bitcoin": "XBTUSD",
+    "ethereum": "ETHUSD",
+    "binancecoin": "BNBUSD",
+    "solana": "SOLUSD",
+    "ripple": "XRPUSD",
+    "tron": "TRXUSD",
+    "usd-coin": "USDCUSD",
+    "tether": "USDTUSD",
+    "dogecoin": "DOGEUSD",
+    "cardano": "ADAUSD",
+    "hyperliquid": "HYPEUSD",
+}
+
 _BINANCE_SYMBOLS = {
     "bitcoin": "BTCUSDT",
     "ethereum": "ETHUSDT",
@@ -230,6 +259,62 @@ _BINANCE_SYMBOLS = {
     "polkadot": "DOTUSDT",
     "litecoin": "LTCUSDT",
 }
+
+
+def _fetch_coinbase_candles(coin_id: str, minutes: int, cutoff: int) -> list:
+    product = _COINBASE_PRODUCTS.get(coin_id)
+    if not product:
+        return []
+    granularity = 300 if minutes <= 60 else (3600 if minutes <= 1440 else 86400)
+    try:
+        r = requests.get(
+            f"https://api.exchange.coinbase.com/products/{product}/candles?granularity={granularity}",
+            timeout=6,
+            headers={"User-Agent": "NewsPulse/2.0", "Accept": "application/json"},
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        if not isinstance(data, list) or len(data) < 2:
+            return []
+        # Coinbase returns [ts, low, high, open, close, volume] newest-first
+        pts = [
+            {"ts": int(c[0]), "price": round(float(c[4]), 4)}
+            for c in data
+            if isinstance(c, list) and len(c) >= 5 and int(c[0]) >= cutoff
+        ]
+        pts.sort(key=lambda p: p["ts"])
+        return pts if len(pts) >= 2 else []
+    except Exception:
+        return []
+
+
+def _fetch_kraken_ohlc(coin_id: str, minutes: int, cutoff: int) -> list:
+    pair = _KRAKEN_PAIRS.get(coin_id)
+    if not pair:
+        return []
+    interval = 5 if minutes <= 60 else (60 if minutes <= 1440 else 1440)
+    try:
+        r = requests.get(
+            f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval={interval}&since={cutoff}",
+            timeout=6,
+            headers={"User-Agent": "NewsPulse/2.0", "Accept": "application/json"},
+        )
+        if r.status_code != 200:
+            return []
+        body = r.json()
+        if body.get("error"):
+            return []
+        res = body.get("result", {})
+        rows = next((v for k, v in res.items() if k != "last" and isinstance(v, list)), [])
+        pts = [
+            {"ts": int(c[0]), "price": round(float(c[4]), 4)}
+            for c in rows
+            if isinstance(c, list) and len(c) >= 5 and int(c[0]) >= cutoff
+        ]
+        return pts if len(pts) >= 2 else []
+    except Exception:
+        return []
 
 
 def _fetch_binance_klines(coin_id: str, minutes: int) -> list:
@@ -305,12 +390,17 @@ def get_crypto_history(coin_id: str, minutes: int = 60) -> list:
     except Exception as e:
         print(f"[crypto] market_chart fetch error for {coin_id}:", e)
 
-    # 3b. Free Binance public klines fallback when CoinGecko rate-limits (429) cloud IPs
-    binance_pts = _fetch_binance_klines(coin_id, minutes)
-    if len(binance_pts) >= 2:
-        with _chart_lock:
-            _chart_cache[f"{coin_id}_{minutes}_bn"] = (time.time() + 300, binance_pts)
-        return binance_pts
+    # 3b. Free exchange fallbacks (Coinbase -> Kraken -> Binance) when CoinGecko rate-limits (429)
+    for fetcher in (
+        lambda: _fetch_coinbase_candles(coin_id, minutes, cutoff),
+        lambda: _fetch_kraken_ohlc(coin_id, minutes, cutoff),
+        lambda: _fetch_binance_klines(coin_id, minutes),
+    ):
+        pts = fetcher()
+        if len(pts) >= 2:
+            with _chart_lock:
+                _chart_cache[f"{coin_id}_{minutes}_bn"] = (time.time() + 300, pts)
+            return pts
 
     # 4. Fallback: Only use DB rows directly when we have at least 2 points to draw a line
     if len(rows) >= 2:
