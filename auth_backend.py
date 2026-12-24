@@ -274,11 +274,47 @@ def _migration_004_avatar_blob(conn):
         conn.execute("ALTER TABLE users ADD COLUMN avatar_data BLOB")
 
 
+def _migration_005_user_ask_ai_chats(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ask_conversations (
+            id         TEXT PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title      TEXT NOT NULL DEFAULT 'New Chat',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ask_conv_user_updated ON ask_conversations(user_id, updated_at DESC)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ask_messages (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id TEXT NOT NULL REFERENCES ask_conversations(id) ON DELETE CASCADE,
+            user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role            TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            content         TEXT NOT NULL,
+            created_at      INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ask_msg_conv_id ON ask_messages(conversation_id, id ASC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ask_msg_user_conv ON ask_messages(user_id, conversation_id)"
+    )
+
+
 MIGRATIONS = [
     ("001_auth_core", _migration_001_auth_core),
     ("002_user_profile", _migration_002_user_profile),
     ("003_smart_notifications", _migration_003_smart_notifications),
     ("004_avatar_blob", _migration_004_avatar_blob),
+    ("005_user_ask_ai_chats", _migration_005_user_ask_ai_chats),
 ]
 
 
@@ -1165,3 +1201,233 @@ def get_user_avatar_bytes(user_id: int) -> Optional[tuple[bytes, str]]:
         return path.read_bytes(), mime
     except OSError:
         return None
+
+
+# ── Per-User Ask AI Chat History (Isolated & Persistent) ─────────────────────
+_CONV_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,80}$")
+
+
+def _clean_conv_id(conv_id: str) -> str:
+    raw = str(conv_id or "").strip()
+    if raw and _CONV_ID_RE.match(raw):
+        return raw
+    return f"conv_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
+
+
+def _derive_chat_title(question: str, max_len: int = 38) -> str:
+    t = re.sub(r"\s+", " ", str(question or "")).strip()
+    if not t:
+        return "New Chat"
+    if len(t) <= max_len:
+        return t
+    cut = t[:max_len]
+    sp = cut.rfind(" ")
+    if sp > 16:
+        cut = cut[:sp]
+    return cut.rstrip(",.:; ") + "…"
+
+
+def get_user_ask_conversations(user_id: int) -> list[dict]:
+    """Return all Ask AI conversations and messages owned strictly by `user_id`."""
+    with _db_lock:
+        conn = _connect()
+        try:
+            convs = conn.execute(
+                """
+                SELECT id, title, created_at, updated_at
+                FROM ask_conversations
+                WHERE user_id = ?
+                ORDER BY updated_at DESC
+                LIMIT 100
+                """,
+                (user_id,),
+            ).fetchall()
+            if not convs:
+                return []
+            msgs = conn.execute(
+                """
+                SELECT id, conversation_id, role, content, created_at
+                FROM ask_messages
+                WHERE user_id = ?
+                ORDER BY id ASC
+                """,
+                (user_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    by_conv: dict[str, list[dict]] = {}
+    for m in msgs:
+        cid = m["conversation_id"]
+        by_conv.setdefault(cid, []).append(
+            {
+                "id": m["id"],
+                "conversation_id": cid,
+                "role": m["role"],
+                "content": m["content"],
+                "timestamp": int(m["created_at"] or 0),
+            }
+        )
+
+    out = []
+    for c in convs:
+        cid = c["id"]
+        out.append(
+            {
+                "id": cid,
+                "title": c["title"] or "New Chat",
+                "createdAt": int(c["created_at"] or 0),
+                "updatedAt": int(c["updated_at"] or 0),
+                "messages": by_conv.get(cid, []),
+            }
+        )
+    return out
+
+
+def check_ask_conversation_owner(user_id: int, conv_id: str) -> tuple[bool, bool]:
+    """Return (exists, owned_by_user) for a given conversation ID."""
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return False, True
+    with _db_lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT user_id FROM ask_conversations WHERE id = ?",
+                (cid,),
+            ).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return False, True
+    return True, (int(row["user_id"]) == int(user_id))
+
+
+def create_user_ask_conversation(user_id: int, conv_id: str = "", title: str = "New Chat") -> tuple[int, dict]:
+    cid = _clean_conv_id(conv_id)
+    clean_title = (str(title or "New Chat").strip() or "New Chat")[:80]
+    now_ms = int(time.time() * 1000)
+    with _db_lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT user_id, title, created_at, updated_at FROM ask_conversations WHERE id = ?",
+                (cid,),
+            ).fetchone()
+            if row is not None:
+                if int(row["user_id"]) != int(user_id):
+                    return 403, {"error": "Forbidden: conversation belongs to another user."}
+                return 200, {
+                    "ok": True,
+                    "conversation": {
+                        "id": cid,
+                        "title": row["title"] or "New Chat",
+                        "createdAt": int(row["created_at"] or now_ms),
+                        "updatedAt": int(row["updated_at"] or now_ms),
+                        "messages": [],
+                    },
+                }
+            conn.execute(
+                """
+                INSERT INTO ask_conversations (id, user_id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (cid, user_id, clean_title, now_ms, now_ms),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return 201, {
+        "ok": True,
+        "conversation": {
+            "id": cid,
+            "title": clean_title,
+            "createdAt": now_ms,
+            "updatedAt": now_ms,
+            "messages": [],
+        },
+    }
+
+
+def append_ask_exchange(
+    user_id: int,
+    conv_id: str,
+    question: str,
+    answer: str,
+    title: str = "",
+) -> tuple[int, dict]:
+    """Persist one user+assistant Ask AI turn strictly under `user_id`."""
+    cid = _clean_conv_id(conv_id)
+    q_text = str(question or "").strip()
+    a_text = str(answer or "").strip()
+    if not q_text or not a_text:
+        return 400, {"error": "Question and answer cannot be empty."}
+    now_ms = int(time.time() * 1000)
+    desired_title = (str(title or "").strip() or _derive_chat_title(q_text))[:80]
+
+    with _db_lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT user_id, title FROM ask_conversations WHERE id = ?",
+                (cid,),
+            ).fetchone()
+            if row is not None:
+                if int(row["user_id"]) != int(user_id):
+                    return 403, {"error": "Forbidden: conversation belongs to another user."}
+                cur_title = (row["title"] or "").strip()
+                new_title = desired_title if (not cur_title or cur_title == "New Chat") else cur_title
+                conn.execute(
+                    "UPDATE ask_conversations SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (new_title, now_ms, cid, user_id),
+                )
+            else:
+                new_title = desired_title
+                conn.execute(
+                    """
+                    INSERT INTO ask_conversations (id, user_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (cid, user_id, new_title, now_ms, now_ms),
+                )
+            conn.execute(
+                """
+                INSERT INTO ask_messages (conversation_id, user_id, role, content, created_at)
+                VALUES (?, ?, 'user', ?, ?)
+                """,
+                (cid, user_id, q_text, now_ms),
+            )
+            conn.execute(
+                """
+                INSERT INTO ask_messages (conversation_id, user_id, role, content, created_at)
+                VALUES (?, ?, 'assistant', ?, ?)
+                """,
+                (cid, user_id, a_text, now_ms + 1),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return 200, {"ok": True, "conversation_id": cid, "title": new_title, "updatedAt": now_ms + 1}
+
+
+def delete_user_ask_conversation(user_id: int, conv_id: str) -> tuple[int, dict]:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return 400, {"error": "Conversation ID is required."}
+    with _db_lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT user_id FROM ask_conversations WHERE id = ?",
+                (cid,),
+            ).fetchone()
+            if not row:
+                return 404, {"error": "Conversation not found."}
+            if int(row["user_id"]) != int(user_id):
+                return 403, {"error": "Forbidden: you can only delete your own chats."}
+            conn.execute("DELETE FROM ask_messages WHERE conversation_id = ? AND user_id = ?", (cid, user_id))
+            conn.execute("DELETE FROM ask_conversations WHERE id = ? AND user_id = ?", (cid, user_id))
+            conn.commit()
+        finally:
+            conn.close()
+    return 200, {"ok": True, "deleted": cid}

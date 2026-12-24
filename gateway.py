@@ -929,6 +929,10 @@ class Gateway(BaseHTTPRequestHandler):
         elif u.path == "/api/notifications":
             self._handle_notif_inbox_get(q)
 
+        # ── Per-User Ask AI Chat History Endpoints (auth required) ───────────
+        elif u.path == "/api/ask/conversations":
+            self._handle_ask_convs_get(q)
+
         elif u.path == "/api/headlines/stream":
             self._stream_news()
 
@@ -1061,14 +1065,40 @@ class Gateway(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send(400, {"error": str(exc)})
 
+        elif u.path == "/api/ask/conversations":
+            self._handle_ask_conv_create()
+
+        elif re.match(r"^/api/ask/conversations/([A-Za-z0-9_-]{6,80})/delete$", u.path):
+            m = re.match(r"^/api/ask/conversations/([A-Za-z0-9_-]{6,80})/delete$", u.path)
+            self._handle_ask_conv_delete(m.group(1))
+
         elif u.path == "/api/ask":
             try:
                 body = self._read_json()
-                self._send(200, self._do_ask(
-                    body.get("question", ""),
-                    body.get("history", []),
-                    body.get("conversation_id", "")
-                ))
+                question = str(body.get("question", "") or "")
+                history = body.get("history", [])
+                conv_id = str(body.get("conversation_id", "") or "").strip()
+                session = self._get_active_session()
+                if session and _HAS_AUTH:
+                    uid = session["user"]["id"]
+                    if conv_id:
+                        exists, owned = _auth.check_ask_conversation_owner(uid, conv_id)
+                        if exists and not owned:
+                            return self._send(403, {"error": "Forbidden: you cannot post to another user's chat."}, no_store=True)
+                res = self._do_ask(question, history, conv_id)
+                if session and _HAS_AUTH and isinstance(res, dict) and res.get("answer") and not res.get("error"):
+                    uid = session["user"]["id"]
+                    p_code, p_data = _auth.append_ask_exchange(
+                        uid,
+                        conv_id,
+                        question,
+                        res["answer"],
+                    )
+                    if p_code == 200:
+                        res["conversation_id"] = p_data.get("conversation_id", conv_id)
+                        res["title"] = p_data.get("title", "")
+                        res["saved_to_account"] = True
+                self._send(200, res, no_store=True)
             except Exception as exc:
                 self._send(400, {"error": str(exc)})
 
@@ -1203,6 +1233,47 @@ class Gateway(BaseHTTPRequestHandler):
         updated = _notif.mark_notifications_read(session["user"]["id"], ids)
         return self._send(200, {"ok": True, "updated": updated}, no_store=True)
 
+    def _handle_ask_convs_get(self, q: dict):
+        session = self._require_session_or_401()
+        if not session:
+            return
+        user_id = session["user"]["id"]
+        if "user_id" in q and q["user_id"] and q["user_id"][0].strip() != str(user_id):
+            return self._send(403, {"error": "Forbidden: you can only view your own chats."}, no_store=True)
+        convs = _auth.get_user_ask_conversations(user_id)
+        return self._send(200, {"ok": True, "conversations": convs}, no_store=True)
+
+    def _handle_ask_conv_create(self):
+        session = self._require_session_or_401()
+        if not session:
+            return
+        if not self._verify_csrf(session):
+            self._drain_small_body()
+            return self._send(403, {"error": "Invalid or missing CSRF token. Please refresh and try again."}, no_store=True)
+        try:
+            body = self._read_json(max_bytes=4096)
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            return self._send(400, {"error": "Invalid request payload."}, no_store=True)
+        code, payload = _auth.create_user_ask_conversation(
+            session["user"]["id"],
+            body.get("id", ""),
+            body.get("title", "New Chat"),
+        )
+        return self._send(code, payload, no_store=True)
+
+    def _handle_ask_conv_delete(self, conv_id: str):
+        session = self._require_session_or_401()
+        if not session:
+            return
+        if not self._verify_csrf(session):
+            self._drain_small_body()
+            return self._send(403, {"error": "Invalid or missing CSRF token. Please refresh and try again."}, no_store=True)
+        self._drain_small_body(cap=4096)
+        code, payload = _auth.delete_user_ask_conversation(session["user"]["id"], conv_id)
+        return self._send(code, payload, no_store=True)
+
     def do_DELETE(self):
         u = urlparse(self.path)
         if u.path == "/api/profile/avatar":
@@ -1210,6 +1281,9 @@ class Gateway(BaseHTTPRequestHandler):
         m = re.match(r"^/api/users/(\d+)/avatar$", u.path)
         if m:
             return self._handle_scoped_user_write(int(m.group(1)), "avatar_delete", parse_qs(u.query))
+        m_chat = re.match(r"^/api/ask/conversations/([A-Za-z0-9_-]{6,80})$", u.path)
+        if m_chat:
+            return self._handle_ask_conv_delete(m_chat.group(1))
         self._drain_small_body()
         self._send(404, {"error": "not found"}, no_store=True)
 

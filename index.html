@@ -5075,11 +5075,28 @@ async function cryptoELI15() {
   }
 }
 
-/* ── ASK AI & Multi-Chat History Management ───────────────────── */
-const CONVERSATIONS_STORAGE_KEY = 'news_pulse_ask_ai_conversations_v2';
-const ACTIVE_CONV_STORAGE_KEY = 'news_pulse_active_conversation_id_v2';
-const LEGACY_CHAT_KEY = 'news_pulse_ask_ai_history_v1';
+/* ── ASK AI & Multi-Chat History Management (Unique Per User) ──── */
+const CONVERSATIONS_GUEST_KEY = 'news_pulse_ask_ai_guest_v1';
+const ACTIVE_CONV_GUEST_KEY = 'news_pulse_active_conversation_id_guest_v1';
+const CONVERSATIONS_USER_PREFIX = 'news_pulse_ask_ai_conversations_u_';
+const ACTIVE_CONV_USER_PREFIX = 'news_pulse_active_conversation_id_u_';
 const MAX_CONTEXT_MESSAGES = 10; // Context limit: keep system prompt + most recent 10 messages, summarize older ones
+
+function getChatStorageKeys() {
+  if (authState && authState.authenticated && authState.user && authState.user.id != null) {
+    const uid = String(authState.user.id);
+    return {
+      convsKey: CONVERSATIONS_USER_PREFIX + uid,
+      activeKey: ACTIVE_CONV_USER_PREFIX + uid,
+      userScoped: true,
+    };
+  }
+  return {
+    convsKey: CONVERSATIONS_GUEST_KEY,
+    activeKey: ACTIVE_CONV_GUEST_KEY,
+    userScoped: false,
+  };
+}
 
 let conversations = [];
 let activeConversationId = null;
@@ -5114,9 +5131,12 @@ function cleanHeadline(title, maxLen = 42) {
 
 function saveConversations() {
   try {
-    localStorage.setItem(CONVERSATIONS_STORAGE_KEY, JSON.stringify(conversations));
+    const { convsKey, activeKey } = getChatStorageKeys();
+    localStorage.setItem(convsKey, JSON.stringify(conversations));
     if (activeConversationId) {
-      localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, activeConversationId);
+      localStorage.setItem(activeKey, activeConversationId);
+    } else {
+      localStorage.removeItem(activeKey);
     }
   } catch (e) {
     console.warn('Unable to save conversations:', e);
@@ -5124,38 +5144,10 @@ function saveConversations() {
 }
 
 function loadConversations() {
+  const { convsKey, activeKey } = getChatStorageKeys();
   try {
-    const raw = localStorage.getItem(CONVERSATIONS_STORAGE_KEY);
-    if (raw) {
-      conversations = JSON.parse(raw);
-    } else {
-      // Check legacy v1 single-thread chat history for seamless migration
-      const legacyRaw = localStorage.getItem(LEGACY_CHAT_KEY);
-      if (legacyRaw) {
-        try {
-          const legacy = JSON.parse(legacyRaw);
-          if (Array.isArray(legacy) && legacy.length > 0) {
-            const newId = generateConversationId();
-            const firstUser = legacy.find(m => m.role === 'user');
-            const title = firstUser ? cleanHeadline(firstUser.content, 35) : 'Previous Chat';
-            const migrated = legacy.map(m => ({
-              conversation_id: newId,
-              role: m.role || 'user',
-              content: m.content || '',
-              timestamp: m.timestamp || Date.now()
-            }));
-            conversations = [{
-              id: newId,
-              title: title,
-              createdAt: Date.now() - 3600000,
-              updatedAt: Date.now(),
-              messages: migrated
-            }];
-            saveConversations();
-          }
-        } catch {}
-      }
-    }
+    const raw = localStorage.getItem(convsKey);
+    conversations = raw ? JSON.parse(raw) : [];
   } catch (e) {
     console.warn('Failed to parse conversations from localStorage:', e);
     conversations = [];
@@ -5163,18 +5155,66 @@ function loadConversations() {
 
   if (!Array.isArray(conversations)) conversations = [];
 
-  const savedActive = localStorage.getItem(ACTIVE_CONV_STORAGE_KEY);
+  const savedActive = localStorage.getItem(activeKey);
   if (savedActive && conversations.some(c => c.id === savedActive)) {
     activeConversationId = savedActive;
   } else if (conversations.length > 0) {
     activeConversationId = conversations[0].id;
   } else {
+    activeConversationId = null;
     createNewConversation(false);
     return;
   }
 
   renderConversationsSidebar();
   renderActiveConversation();
+}
+
+async function syncUserConversationsFromServer() {
+  if (!authState || !authState.authenticated || !authState.user) return;
+  const targetUserId = authState.user.id;
+  try {
+    const r = await fetch('/api/ask/conversations', { credentials: 'same-origin', cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    // Guard against user switching accounts mid-flight
+    if (!authState.authenticated || !authState.user || authState.user.id !== targetUserId) return;
+    if (Array.isArray(d.conversations)) {
+      const { activeKey } = getChatStorageKeys();
+      const prevActive = activeConversationId || localStorage.getItem(activeKey);
+      conversations = d.conversations.map(c => ({
+        id: c.id,
+        title: c.title || 'New Chat',
+        createdAt: Number(c.createdAt) || Date.now(),
+        updatedAt: Number(c.updatedAt) || Date.now(),
+        messages: Array.isArray(c.messages) ? c.messages : [],
+      }));
+      if (prevActive && conversations.some(c => c.id === prevActive)) {
+        activeConversationId = prevActive;
+      } else if (conversations.length > 0) {
+        activeConversationId = conversations[0].id;
+      } else {
+        activeConversationId = null;
+        saveConversations();
+        createNewConversation(false);
+        return;
+      }
+      saveConversations();
+      renderConversationsSidebar();
+      renderActiveConversation();
+    }
+  } catch (e) {
+    console.warn('[ask] failed to sync user conversations:', e);
+  }
+}
+
+function resetAskAiForAuthChange() {
+  conversations = [];
+  activeConversationId = null;
+  loadConversations();
+  if (authState && authState.authenticated && authState.user) {
+    syncUserConversationsFromServer();
+  }
 }
 
 function getActiveConversation() {
@@ -5233,6 +5273,7 @@ function deleteConversation(id, event) {
   const title = conversations[idx].title || 'this chat';
   if (!confirm(`Delete "${title}"?`)) return;
 
+  const hadMessages = Array.isArray(conversations[idx].messages) && conversations[idx].messages.length > 0;
   conversations.splice(idx, 1);
 
   if (activeConversationId === id) {
@@ -5245,6 +5286,10 @@ function deleteConversation(id, event) {
     saveConversations();
     renderConversationsSidebar();
     renderActiveConversation();
+  }
+
+  if (hadMessages && authState && authState.authenticated) {
+    authPost(`/api/ask/conversations/${encodeURIComponent(id)}/delete`, {}).catch(() => {});
   }
 }
 
@@ -5566,9 +5611,17 @@ async function sendQuestion() {
   renderActiveConversation();
 
   try {
+    if (authState && authState.authenticated && !authState.csrfToken) {
+      await ensureAuthCsrf();
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (authState && authState.csrfToken) {
+      headers['X-CSRF-Token'] = authState.csrfToken;
+    }
     const r = await fetch('/api/ask', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      credentials: 'same-origin',
+      headers,
       body: JSON.stringify({
         conversation_id: conv.id,
         question: question,
@@ -5577,6 +5630,9 @@ async function sendQuestion() {
     });
     const d = await r.json();
     const answer = d.answer || d.error || 'Sorry, no response received.';
+    if (d.title && typeof d.title === 'string') {
+      conv.title = d.title;
+    }
 
     // Save assistant message with conversation_id, role, content, timestamp
     const assistantMsg = {
@@ -7187,6 +7243,7 @@ async function submitLoginForm(e) {
     applySelectedDomains(NO_DOMAINS, false);
     updateAuthUI();
     closeAuthModal();
+    resetAskAiForAuthChange();
     loadNotificationPreferences().catch(() => {});
   } catch (err) {
     setAuthStatus(err && err.name === 'AbortError'
@@ -7233,6 +7290,7 @@ async function submitRegisterForm(e) {
       applySelectedDomains(NO_DOMAINS, false);
       updateAuthUI();
       closeAuthModal();
+      resetAskAiForAuthChange();
       loadNotificationPreferences().catch(() => {});
       return;
     }
@@ -7271,6 +7329,7 @@ async function handleLogout() {
   lastLoadedNotifPrefs = null;
   applySelectedDomains(NO_DOMAINS, false);
   updateAuthUI();
+  resetAskAiForAuthChange();
   if (prevDashboard) {
     switchTab('news');
   }
@@ -7302,6 +7361,7 @@ async function initAuth() {
     authState.user = null;
   }
   updateAuthUI();
+  resetAskAiForAuthChange();
   if (authState.authenticated) {
     loadSelectedDomains();
     renderBotEvents();
